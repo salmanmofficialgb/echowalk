@@ -6,17 +6,21 @@ const alertBox = document.getElementById("alertBox");
 const startBtn = document.getElementById("startBtn");
 const testVoiceBtn = document.getElementById("testVoiceBtn");
 const muteBtn = document.getElementById("muteBtn");
+const namePromptRow = document.getElementById("namePromptRow");
+const nameInput = document.getElementById("nameInput");
+const saveNameBtn = document.getElementById("saveNameBtn");
 
 let model = null;
 let running = false;
 let voiceEnabled = true;
 let lastSpokenText = "";
 let lastSpokenTime = 0;
+let userName = "";
+let greetingDone = false;
 
-// Higher confidence threshold cuts random false "person" detections
 const CONFIDENCE_THRESHOLD = 0.65;
 const SPEAK_COOLDOWN_MS = 3000;
-const CONFIRM_FRAMES_REQUIRED = 2; // Object must appear in 2 consecutive frames
+const CONFIRM_FRAMES_REQUIRED = 2;
 
 const frameStreak = new Map();
 
@@ -25,12 +29,19 @@ function setStatus(text, cls) {
   statusBadge.className = `badge ${cls || ""}`;
 }
 
-function speak(text, force = false) {
-  if (!voiceEnabled && !force) return;
-  if (!("speechSynthesis" in window)) return;
+function speak(text, force = false, onEndCallback = null) {
+  if (!voiceEnabled && !force) {
+    if (onEndCallback) onEndCallback();
+    return;
+  }
+  if (!("speechSynthesis" in window)) {
+    if (onEndCallback) onEndCallback();
+    return;
+  }
 
   const now = Date.now();
   if (!force && text === lastSpokenText && now - lastSpokenTime < SPEAK_COOLDOWN_MS) {
+    if (onEndCallback) onEndCallback();
     return;
   }
 
@@ -42,10 +53,69 @@ function speak(text, force = false) {
   utter.lang = "en-US";
   utter.rate = 1.0;
   utter.volume = 1.0;
+  if (onEndCallback) {
+    utter.onend = onEndCallback;
+    utter.onerror = onEndCallback;
+  }
   window.speechSynthesis.speak(utter);
 }
 
-// Instant iOS unlock test button
+function cleanSpokenName(raw) {
+  return raw
+    .replace(/^(my name is|i am|im|i'm|it's|its|call me)\s+/i, "")
+    .replace(/[^a-zA-Z\s'-]/g, "")
+    .trim();
+}
+
+function completeWelcome(name) {
+  const cleaned = cleanSpokenName(name);
+  if (!cleaned || greetingDone) return;
+  userName = cleaned;
+  greetingDone = true;
+  namePromptRow.classList.add("hidden");
+
+  const welcomeMsg = `Hello ${userName}, welcome to Echo Walk.`;
+  alertBox.textContent = welcomeMsg;
+  speak(welcomeMsg, true);
+}
+
+function askForName() {
+  if (greetingDone) return;
+  const question = "Hello, what's your name?";
+  alertBox.textContent = `${question} (Say your name or type below)`;
+  namePromptRow.classList.remove("hidden");
+
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  speak(question, true, () => {
+    if (!SpeechRec) return;
+
+    try {
+      const recognition = new SpeechRec();
+      recognition.lang = "en-US";
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+
+      recognition.onresult = (event) => {
+        const transcript = event.results[0][0].transcript || "";
+        completeWelcome(transcript);
+      };
+
+      recognition.onerror = () => {
+        alertBox.textContent = "Didn't catch that—type your name below or tap Start again.";
+      };
+
+      recognition.start();
+    } catch (e) {
+      console.warn("SpeechRecognition unavailable:", e);
+    }
+  });
+}
+
+saveNameBtn.addEventListener("click", () => {
+  completeWelcome(nameInput.value);
+});
+
 testVoiceBtn.addEventListener("click", () => {
   speak("EchoWalk voice test working.", true);
   alertBox.textContent = "Playing voice test...";
@@ -75,7 +145,7 @@ function getProximity(bbox, width, height) {
 }
 
 startBtn.addEventListener("click", async () => {
-  // CRITICAL iOS FIX: Unlock speechSynthesis synchronously INSIDE the tap handler
+  // Unlock speechSynthesis synchronously inside the tap handler
   speak("Starting EchoWalk.", true);
 
   if (running) return;
@@ -94,14 +164,12 @@ startBtn.addEventListener("click", async () => {
     canvas.width = video.videoWidth || 640;
     canvas.height = video.videoHeight || 480;
 
-    // Upgraded from lite_mobilenet_v2 -> mobilenet_v2 for better stability
     model = await cocoSsd.load({ base: "mobilenet_v2" });
 
     running = true;
     setStatus("Active", "active");
-    alertBox.textContent = "Scanning surroundings...";
-    speak("EchoWalk active.", true);
     detectLoop();
+    askForName();
   } catch (err) {
     console.error(err);
     setStatus("Error", "error");
@@ -133,7 +201,6 @@ async function detectLoop() {
     const zone = getZone(pred.bbox, canvas.width);
     const prox = getProximity(pred.bbox, canvas.width, canvas.height);
 
-    // Draw box
     ctx.strokeStyle = prox.priority === 3 ? "#ef4444" : "#22c55e";
     ctx.lineWidth = 3;
     ctx.strokeRect(x, y, w, h);
@@ -151,7 +218,6 @@ async function detectLoop() {
     });
   }
 
-  // Decay streak for objects that vanished
   for (const [label] of frameStreak.entries()) {
     if (!seenThisFrame.has(label)) {
       frameStreak.set(label, 0);
@@ -159,7 +225,6 @@ async function detectLoop() {
   }
 
   if (confirmed.length > 0) {
-    // Prioritize closest, then center-path objects
     confirmed.sort((a, b) => {
       if (b.prox.priority !== a.prox.priority) return b.prox.priority - a.prox.priority;
       const aCenter = a.zone === "ahead" ? 1 : 0;
@@ -170,10 +235,12 @@ async function detectLoop() {
 
     const top = confirmed[0];
     const msg = `${top.label} ${top.prox.label} ${top.zone}`;
-    alertBox.textContent = msg;
-    speak(msg, false);
-  } else {
-    alertBox.textContent = "Clear ahead";
+    if (greetingDone) {
+      alertBox.textContent = msg;
+      speak(msg, false);
+    }
+  } else if (greetingDone) {
+    alertBox.textContent = `Clear ahead${userName ? `, ${userName}` : ""}`;
   }
 
   requestAnimationFrame(detectLoop);
