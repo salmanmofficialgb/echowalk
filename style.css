@@ -84,6 +84,25 @@ video, canvas {
   justify-content: center;
 }
 
+.name-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+
+.name-row.hidden {
+  display: none;
+}
+
+.name-row input {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid #475569;
+  background: #111827;
+  color: #f8fafc;
+  font-size: 1rem;
+}
+
 .controls {
   display: flex;
   flex-direction: column;
