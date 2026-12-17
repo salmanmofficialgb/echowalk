@@ -3,28 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>ECHOWALK</title>
+  <title>ECHOWALK — AI Assistive Navigation</title>
   <link rel="stylesheet" href="style.css" />
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 </head>
 <body>
-  <div class="app">
-    <header class="top-bar">
-      <h1>ECHOWALK</h1>
-      <span id="status" class="status">Ready</span>
-    </header>
+  <header>
+    <h1>ECHOWALK</h1>
+    <span id="statusBadge" class="badge">Ready</span>
+  </header>
 
-    <div class="camera-box">
+  <main>
+    <div class="camera-wrap">
       <video id="video" playsinline autoplay muted></video>
       <canvas id="overlay"></canvas>
     </div>
 
+    <div id="alertBox" class="alert-box">Tap Start Camera &amp; AI to begin.</div>
+
     <div class="controls">
-      <button id="toggleBtn" class="btn-primary">Start Camera &amp; AI</button>
-      <p id="alertText" class="alert-text">Tap Start to enable rear camera and voice alerts.</p>
+      <button id="startBtn" class="btn primary">Start Camera &amp; AI</button>
+      <div class="row">
+        <button id="testVoiceBtn" class="btn secondary">Test Voice</button>
+        <button id="muteBtn" class="btn secondary">Voice: ON</button>
+      </div>
+      <button id="askBtn" class="btn ask" disabled>Hold to Ask (AI Agent — Coming Soon)</button>
     </div>
-  </div>
+  </main>
 
   <script src="app.js"></script>
 </body>
