@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ECHOWALK</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="top-bar">
+      <h1>ECHOWALK</h1>
+      <span id="status" class="status">Ready</span>
+    </header>
+
+    <div class="camera-box">
+      <video id="video" playsinline autoplay muted></video>
+      <canvas id="overlay"></canvas>
+    </div>
+
+    <div class="controls">
+      <button id="toggleBtn" class="btn-primary">Start Camera &amp; AI</button>
+      <p id="alertText" class="alert-text">Tap Start to enable rear camera and voice alerts.</p>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
