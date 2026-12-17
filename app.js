@@ -14,49 +14,24 @@ const saveNameBtn = document.getElementById("saveNameBtn");
 let model = null;
 let running = false;
 let voiceEnabled = true;
-let lastSpokenText = "";
-let lastSpokenTime = 0;
+let isSpeaking = false;
+let lastAlertTime = 0;
+let lastAlertKey = "";
 let userName = "";
 let greetingDone = false;
 let preferredVoice = null;
 let latestConfirmed = [];
 
 const CONFIDENCE_THRESHOLD = 0.65;
-const SPEAK_COOLDOWN_MS = 3500;
-const CONFIRM_FRAMES_REQUIRED = 2;
+const GLOBAL_COOLDOWN_MS = 2800;
+const SAME_SCENE_COOLDOWN_MS = 5000;
+const CLOSER_COOLDOWN_MS = 2200;
+const CONFIRM_FRAMES_REQUIRED = 5;
+const VOWEL_START = /^[aeiou]/i;
 
 const frameStreak = new Map();
+const lastProximityByLabel = new Map();
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-const naturalTemplates = {
-  person: [
-    "There's someone {zone}.",
-    "Heads up, a person is {zone}."
-  ],
-  car: [
-    "Watch out, a car is {zone}.",
-    "Car spotted {zone}."
-  ],
-  bus: ["Bus {zone}."],
-  truck: ["Large truck {zone}."],
-  motorcycle: ["Motorbike {zone}."],
-  bicycle: ["Cyclist {zone}."],
-  chair: ["Chair {zone}."],
-  couch: ["Couch {zone}."],
-  "dining table": ["Table {zone}."],
-  bench: ["Bench {zone}."],
-  dog: ["Dog {zone}."],
-  backpack: ["Backpack {zone}."],
-  handbag: ["Bag {zone}."],
-  "traffic light": ["Traffic light {zone}."],
-  "stop sign": ["Stop sign {zone}."],
-  "fire hydrant": ["Fire hydrant {zone}."],
-  upstair: ["Heads up, stairs going up {zone}."],
-  downstair: ["Careful, stairs going down {zone}."],
-  pothole: ["Watch your step, pothole {zone}."],
-  Door: ["Door {zone}."],
-  footpath: ["Footpath {zone}."]
-};
 
 function pickBestVoice() {
   if (!("speechSynthesis" in window)) return;
@@ -88,16 +63,16 @@ function speak(text, force = false, onEndCallback = null) {
     return;
   }
 
-  const now = Date.now();
-  if (!force && text === lastSpokenText && now - lastSpokenTime < SPEAK_COOLDOWN_MS) {
+  if (!force && (isSpeaking || window.speechSynthesis.speaking)) {
     if (onEndCallback) onEndCallback();
     return;
   }
 
-  lastSpokenText = text;
-  lastSpokenTime = now;
+  if (force) {
+    window.speechSynthesis.cancel();
+  }
 
-  window.speechSynthesis.cancel();
+  isSpeaking = true;
   const utter = new SpeechSynthesisUtterance(text);
   if (preferredVoice) utter.voice = preferredVoice;
   utter.lang = preferredVoice?.lang || "en-US";
@@ -105,26 +80,63 @@ function speak(text, force = false, onEndCallback = null) {
   utter.pitch = 1.0;
   utter.volume = 1.0;
 
-  if (onEndCallback) {
-    utter.onend = onEndCallback;
-    utter.onerror = onEndCallback;
-  }
+  utter.onend = () => {
+    isSpeaking = false;
+    if (onEndCallback) onEndCallback();
+  };
+  utter.onerror = () => {
+    isSpeaking = false;
+    if (onEndCallback) onEndCallback();
+  };
+
   window.speechSynthesis.speak(utter);
 }
 
-function formatNaturalAlert(item) {
-  const zoneText = item.prox.priority === 3
-    ? `very close, ${item.zone}`
-    : item.prox.priority === 2
-      ? `nearby, ${item.zone}`
-      : item.zone;
+function formatItemNoun(label) {
+  const clean = label.toLowerCase().trim();
+  const article = VOWEL_START.test(clean) ? "an" : "a";
+  return `${article} ${clean}`;
+}
 
-  const list = naturalTemplates[item.label];
-  if (list && list.length > 0) {
-    const template = list[Math.floor(Math.random() * list.length)];
-    return template.replace("{zone}", zoneText);
+function joinItemsNaturally(items) {
+  const uniqueItems = [];
+  const seen = new Set();
+
+  for (const item of items) {
+    if (!seen.has(item.label)) {
+      seen.add(item.label);
+      uniqueItems.push(item);
+    }
   }
-  return `${item.label} ${zoneText}.`;
+
+  const nouns = uniqueItems.map(item => formatItemNoun(item.label));
+
+  if (nouns.length === 1) {
+    return `I see ${nouns[0]} ${uniqueItems[0].zone}.`;
+  }
+  if (nouns.length === 2) {
+    return `I see ${nouns[0]} and ${nouns[1]}.`;
+  }
+
+  const allButLast = nouns.slice(0, -1).join(", ");
+  const last = nouns[nouns.length - 1];
+  return `I see ${allButLast}, and ${last}.`;
+}
+
+function getCloserMessage(confirmedList) {
+  for (const item of confirmedList) {
+    const prevPriority = lastProximityByLabel.get(item.label) || 0;
+    lastProximityByLabel.set(item.label, item.prox.priority);
+
+    if (item.prox.priority > prevPriority && prevPriority > 0) {
+      const noun = item.label.toLowerCase();
+      if (item.prox.priority === 3) {
+        return `Getting very close to the ${noun}, ${item.zone}.`;
+      }
+      return `Getting closer to the ${noun}.`;
+    }
+  }
+  return null;
 }
 
 function describeAhead() {
@@ -135,8 +147,7 @@ function describeAhead() {
     return;
   }
 
-  const topItems = latestConfirmed.slice(0, 3).map(item => formatNaturalAlert(item));
-  const summary = topItems.join(" ");
+  const summary = joinItemsNaturally(latestConfirmed.slice(0, 3));
   alertBox.textContent = summary;
   speak(summary, true);
 }
@@ -246,6 +257,7 @@ muteBtn.addEventListener("click", () => {
   voiceEnabled = !voiceEnabled;
   muteBtn.textContent = voiceEnabled ? "Voice: ON" : "Voice: OFF";
   if (!voiceEnabled && "speechSynthesis" in window) {
+    isSpeaking = false;
     window.speechSynthesis.cancel();
   } else if (voiceEnabled) {
     speak("Voice alerts are back on.", true);
@@ -351,6 +363,12 @@ async function detectLoop() {
     }
   }
 
+  for (const [label] of lastProximityByLabel.entries()) {
+    if (!seenThisFrame.has(label)) {
+      lastProximityByLabel.delete(label);
+    }
+  }
+
   if (confirmed.length > 0) {
     confirmed.sort((a, b) => {
       if (b.prox.priority !== a.prox.priority) return b.prox.priority - a.prox.priority;
@@ -361,10 +379,28 @@ async function detectLoop() {
     });
 
     latestConfirmed = confirmed;
-    const msg = formatNaturalAlert(confirmed[0]);
+    const closerMsg = getCloserMessage(confirmed);
+    const sceneItems = confirmed.slice(0, 3);
+    const sceneMsg = joinItemsNaturally(sceneItems);
+    const sceneKey = sceneItems.map(i => i.label).sort().join("|");
+    const now = Date.now();
+
     if (greetingDone) {
-      alertBox.textContent = msg;
-      speak(msg, false);
+      if (closerMsg && now - lastAlertTime > CLOSER_COOLDOWN_MS) {
+        alertBox.textContent = closerMsg;
+        speak(closerMsg, confirmed[0].prox.priority === 3);
+        lastAlertTime = now;
+        lastAlertKey = `closer:${sceneKey}`;
+      } else if (
+        sceneKey !== lastAlertKey
+          ? now - lastAlertTime > GLOBAL_COOLDOWN_MS
+          : now - lastAlertTime > SAME_SCENE_COOLDOWN_MS
+      ) {
+        alertBox.textContent = sceneMsg;
+        speak(sceneMsg, false);
+        lastAlertTime = now;
+        lastAlertKey = sceneKey;
+      }
     }
   } else {
     latestConfirmed = [];
