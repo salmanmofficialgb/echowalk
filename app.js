@@ -1,312 +1,398 @@
-const video = document.getElementById("video");
-const canvas = document.getElementById("overlay");
-const ctx = canvas.getContext("2d");
-const statusBadge = document.getElementById("statusBadge");
-const alertBox = document.getElementById("alertBox");
-const startBtn = document.getElementById("startBtn");
-const testVoiceBtn = document.getElementById("testVoiceBtn");
-const muteBtn = document.getElementById("muteBtn");
-const askBtn = document.getElementById("askBtn");
-const namePromptRow = document.getElementById("namePromptRow");
-const nameInput = document.getElementById("nameInput");
-const saveNameBtn = document.getElementById("saveNameBtn");
+(() => {
+  function initApp() {
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("overlay");
+    const ctx = canvas ? canvas.getContext("2d") : null;
+    const statusBadge = document.getElementById("statusBadge");
+    const alertBox = document.getElementById("alertBox");
+    const startBtn = document.getElementById("startBtn");
+    const testVoiceBtn = document.getElementById("testVoiceBtn");
+    const muteBtn = document.getElementById("muteBtn");
+    const askBtn = document.getElementById("askBtn");
+    const namePromptRow = document.getElementById("namePromptRow");
+    const nameInput = document.getElementById("nameInput");
+    const saveNameBtn = document.getElementById("saveNameBtn");
 
-let model = null;
-let running = false;
-let voiceEnabled = true;
-let isSpeaking = false;
-let lastAlertTime = 0;
-let lastCloseAlertTime = 0;
-let lastAlertKey = "";
-let userName = "";
-let greetingDone = false;
-let preferredVoice = null;
-let latestConfirmed = [];
+    let model = null;
+    let running = false;
+    let rafId = null;
+    let voiceEnabled = true;
+    let isSpeaking = false;
+    let speakSafetyTimer = null;
+    let activeRecognition = null;
+    let lastAlertTime = 0;
+    let lastCloseAlertTime = 0;
+    let lastAlertKey = "";
+    let userName = "";
+    let greetingDone = false;
+    let preferredVoice = null;
+    let latestConfirmed = [];
 
-const CONFIDENCE_THRESHOLD = 0.65;
-const GLOBAL_COOLDOWN_MS = 2800;
-const SAME_SCENE_COOLDOWN_MS = 5000;
-const CLOSER_COOLDOWN_MS = 2200;
-const CLOSE_COOLDOWN_MS = 2200;
-const CONFIRM_FRAMES_REQUIRED = 5;
-const VOWEL_START = /^[aeiou]/i;
+    const CONFIDENCE_THRESHOLD = 0.65;
+    const GLOBAL_COOLDOWN_MS = 2800;
+    const SAME_SCENE_COOLDOWN_MS = 5000;
+    const CLOSER_COOLDOWN_MS = 2200;
+    const CLOSE_COOLDOWN_MS = 2200;
+    const CONFIRM_FRAMES_REQUIRED = 5;
+    const SPEAK_TIMEOUT_MS = 8000;
+    const VOWEL_START = /^[aeiou]/i;
 
-const frameStreak = new Map();
-const lastProximityByLabel = new Map();
-const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const frameStreak = new Map();
+    const lastProximityByLabel = new Map();
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 
-function pickBestVoice() {
-  if (!("speechSynthesis" in window)) return;
-  const voices = window.speechSynthesis.getVoices();
-  preferredVoice =
-    voices.find(v => /natural|neural|google.*english|samantha|daniel|karen/i.test(v.name)) ||
-    voices.find(v => v.lang && v.lang.startsWith("en-")) ||
-    voices[0] ||
-    null;
-}
-
-if ("speechSynthesis" in window) {
-  window.speechSynthesis.onvoiceschanged = pickBestVoice;
-  pickBestVoice();
-}
-
-function setStatus(text, cls) {
-  statusBadge.textContent = text;
-  statusBadge.className = `badge ${cls || ""}`;
-}
-
-function speak(text, force = false, onEndCallback = null) {
-  if (!voiceEnabled && !force) {
-    if (onEndCallback) onEndCallback();
-    return;
-  }
-  if (!("speechSynthesis" in window)) {
-    if (onEndCallback) onEndCallback();
-    return;
-  }
-
-  if (!force && (isSpeaking || window.speechSynthesis.speaking)) {
-    if (onEndCallback) onEndCallback();
-    return;
-  }
-
-  if (force) {
-    window.speechSynthesis.cancel();
-  }
-
-  isSpeaking = true;
-  const utter = new SpeechSynthesisUtterance(text);
-  if (preferredVoice) utter.voice = preferredVoice;
-  utter.lang = preferredVoice?.lang || "en-US";
-  utter.rate = 1.02;
-  utter.pitch = 1.0;
-  utter.volume = 1.0;
-
-  utter.onend = () => {
-    isSpeaking = false;
-    if (onEndCallback) onEndCallback();
-  };
-  utter.onerror = () => {
-    isSpeaking = false;
-    if (onEndCallback) onEndCallback();
-  };
-
-  window.speechSynthesis.speak(utter);
-}
-
-function formatItemNoun(label) {
-  const clean = label.toLowerCase().trim();
-  const article = VOWEL_START.test(clean) ? "an" : "a";
-  return `${article} ${clean}`;
-}
-
-function joinItemsNaturally(items) {
-  const uniqueItems = [];
-  const seen = new Set();
-
-  for (const item of items) {
-    if (!seen.has(item.label)) {
-      seen.add(item.label);
-      uniqueItems.push(item);
+    function setStatus(text, cls) {
+      if (!statusBadge) return;
+      statusBadge.textContent = text;
+      statusBadge.className = `badge ${cls || ""}`.trim();
     }
-  }
 
-  const nouns = uniqueItems.map(item => formatItemNoun(item.label));
+    function setAlert(text) {
+      if (alertBox) alertBox.textContent = text;
+    }
 
-  if (nouns.length === 1) {
-    return `I see ${nouns[0]} ${uniqueItems[0].zone}.`;
-  }
-  if (nouns.length === 2) {
-    return `I see ${nouns[0]} and ${nouns[1]}.`;
-  }
+    function syncMuteButton() {
+      if (!muteBtn) return;
+      muteBtn.textContent = voiceEnabled ? "Voice: ON" : "Voice: OFF";
+      muteBtn.setAttribute("aria-pressed", String(!voiceEnabled));
+    }
 
-  const allButLast = nouns.slice(0, -1).join(", ");
-  const last = nouns[nouns.length - 1];
-  return `I see ${allButLast}, and ${last}.`;
-}
-
-function getCloserMessage(confirmedList) {
-  for (const item of confirmedList) {
-    const prevPriority = lastProximityByLabel.get(item.label) || 0;
-    lastProximityByLabel.set(item.label, item.prox.priority);
-
-    if (item.prox.priority > prevPriority && prevPriority > 0) {
-      const noun = item.label.toLowerCase();
-      if (item.prox.priority === 3) {
-        return `you're getting very close to the ${noun}`;
-      }
-      if (item.prox.priority === 2) {
-        return `you are getting close to the ${noun}`;
+    function clearSpeakState() {
+      isSpeaking = false;
+      if (speakSafetyTimer) {
+        clearTimeout(speakSafetyTimer);
+        speakSafetyTimer = null;
       }
     }
-  }
-  return null;
-}
 
-function describeAhead() {
-  if (!latestConfirmed.length) {
-    const clearMsg = `Looks clear ahead${userName ? `, ${userName}` : ""}.`;
-    alertBox.textContent = clearMsg;
-    speak(clearMsg, true);
-    return;
-  }
-
-  const summary = joinItemsNaturally(latestConfirmed.slice(0, 3));
-  alertBox.textContent = summary;
-  speak(summary, true);
-}
-
-function listenForCommand() {
-  if (!SpeechRec) {
-    describeAhead();
-    return;
-  }
-
-  try {
-    const recognition = new SpeechRec();
-    recognition.lang = "en-US";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-
-    alertBox.textContent = "Listening... ask what's ahead, or say pause/resume.";
-
-    recognition.onresult = (event) => {
-      const said = (event.results[0][0].transcript || "").toLowerCase().trim();
-      if (said.includes("what") && said.includes("ahead")) {
-        describeAhead();
-      } else if (said.includes("pause") || said.includes("mute") || said.includes("quiet")) {
-        voiceEnabled = false;
-        muteBtn.textContent = "Voice: OFF";
-        speak("Okay, pausing alerts.", true);
-      } else if (said.includes("resume") || said.includes("unmute") || said.includes("start talking")) {
-        voiceEnabled = true;
-        muteBtn.textContent = "Voice: ON";
-        speak("Alerts are back on.", true);
-      } else {
-        describeAhead();
-      }
-    };
-
-    recognition.onerror = () => {
-      describeAhead();
-    };
-
-    recognition.start();
-  } catch (_) {
-    describeAhead();
-  }
-}
-
-function cleanSpokenName(raw) {
-  return raw
-    .replace(/^(my name is|i am|im|i'm|it's|its|call me)\s+/i, "")
-    .replace(/[^a-zA-Z\s'-]/g, "")
-    .trim();
-}
-
-function completeWelcome(name) {
-  const cleaned = cleanSpokenName(name);
-  if (!cleaned || greetingDone) return;
-  userName = cleaned;
-  greetingDone = true;
-  namePromptRow.classList.add("hidden");
-
-  const welcomeMsg = `Hey ${userName}, good to have you with me. I've got your back on the walk.`;
-  alertBox.textContent = welcomeMsg;
-  speak(welcomeMsg, true);
-}
-
-function askForName() {
-  if (greetingDone) return;
-  const question = "Hey there, what should I call you?";
-  alertBox.textContent = `${question} (Say your name or type below)`;
-  namePromptRow.classList.remove("hidden");
-
-  speak(question, true, () => {
-    if (!SpeechRec) return;
-
-    try {
-      const recognition = new SpeechRec();
-      recognition.lang = "en-US";
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript || "";
-        completeWelcome(transcript);
-      };
-
-      recognition.onerror = () => {
-        alertBox.textContent = "Didn't catch that—type your name below or tap Start again.";
-      };
-
-      recognition.start();
-    } catch (e) {
-      console.warn("SpeechRecognition unavailable:", e);
-    }
-  });
-}
-
-saveNameBtn.addEventListener("click", () => {
-  completeWelcome(nameInput.value);
-});
-
-testVoiceBtn.addEventListener("click", () => {
-  const testMsg = "Hey, I'm ready whenever you start walking.";
-  speak(testMsg, true);
-  alertBox.textContent = testMsg;
-});
-
-muteBtn.addEventListener("click", () => {
-  voiceEnabled = !voiceEnabled;
-  muteBtn.textContent = voiceEnabled ? "Voice: ON" : "Voice: OFF";
-  if (!voiceEnabled && "speechSynthesis" in window) {
-    isSpeaking = false;
-    window.speechSynthesis.cancel();
-  } else if (voiceEnabled) {
-    speak("Voice alerts are back on.", true);
-  }
-});
-
-askBtn.addEventListener("click", () => {
-  listenForCommand();
-});
-
-function getZone(bbox, width) {
-  const centerX = bbox[0] + bbox[2] / 2;
-  const ratio = centerX / width;
-  if (ratio < 0.35) return "on your left";
-  if (ratio > 0.65) return "on your right";
-  return "ahead";
-}
-
-function getProximity(bbox, width, height) {
-  const areaRatio = (bbox[2] * bbox[3]) / (width * height);
-  if (areaRatio > 0.25) return { label: "very close", priority: 3 };
-  if (areaRatio > 0.10) return { label: "close", priority: 2 };
-  return { label: "ahead", priority: 1 };
-}
-
-startBtn.addEventListener("click", async () => {
-  pickBestVoice();
-
-  if (running) return;
-  startBtn.disabled = true;
-  setStatus("Loading AI...", "loading");
-  alertBox.textContent = "Loading AI model (mobilenet_v2)...";
-
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" } },
-      audio: false
+    window.addEventListener("error", (event) => {
+      setStatus("Error", "error");
+      setAlert(`Script error: ${event.message || "check console"}`);
     });
-    video.srcObject = stream;
-    await video.play();
 
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
+    window.addEventListener("unhandledrejection", (event) => {
+      const reason = event.reason?.message || String(event.reason || "unknown error");
+      setStatus("Error", "error");
+      setAlert(`Error: ${reason}`);
+    });
 
-    model = await cocoSsd.load({ base: "mobilenet_v2" });
+    function pickBestVoice() {
+      if (!("speechSynthesis" in window)) return;
+      const voices = window.speechSynthesis.getVoices();
+      preferredVoice =
+        voices.find(v => /natural|neural|google.*english|samantha|daniel|karen/i.test(v.name)) ||
+        voices.find(v => v.lang && v.lang.startsWith("en-")) ||
+        voices[0] ||
+        null;
+    }
 
-    running = true;
-    setStatus("Active",
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.onvoiceschanged = pickBestVoice;
+      pickBestVoice();
+    }
+
+    function speak(text, force = false, onEndCallback = null) {
+      if (!voiceEnabled && !force) {
+        if (onEndCallback) onEndCallback();
+        return;
+      }
+      if (!("speechSynthesis" in window)) {
+        if (onEndCallback) onEndCallback();
+        return;
+      }
+
+      if (isSpeaking && !window.speechSynthesis.speaking) {
+        clearSpeakState();
+      }
+
+      if (!force && (isSpeaking || window.speechSynthesis.speaking)) {
+        if (onEndCallback) onEndCallback();
+        return;
+      }
+
+      if (force) {
+        window.speechSynthesis.cancel();
+        clearSpeakState();
+      }
+
+      isSpeaking = true;
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearSpeakState();
+        if (onEndCallback) onEndCallback();
+      };
+
+      speakSafetyTimer = setTimeout(finish, SPEAK_TIMEOUT_MS);
+
+      const utter = new SpeechSynthesisUtterance(text);
+      if (preferredVoice) utter.voice = preferredVoice;
+      utter.lang = preferredVoice?.lang || "en-US";
+      utter.rate = 1.02;
+      utter.pitch = 1.0;
+      utter.volume = 1.0;
+
+      utter.onend = finish;
+      utter.onerror = finish;
+
+      window.speechSynthesis.speak(utter);
+    }
+
+    function stopRecognition() {
+      if (!activeRecognition) return;
+      const current = activeRecognition;
+      activeRecognition = null;
+      try {
+        current.abort();
+      } catch (_) {}
+    }
+
+    function startRecognition(handlers) {
+      if (!SpeechRec) return false;
+      stopRecognition();
+
+      try {
+        const recognition = new SpeechRec();
+        recognition.lang = "en-US";
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+        activeRecognition = recognition;
+
+        recognition.onresult = (event) => {
+          if (activeRecognition === recognition) activeRecognition = null;
+          const transcript = event.results?.[0]?.[0]?.transcript || "";
+          handlers.onResult?.(transcript);
+        };
+
+        recognition.onerror = (event) => {
+          if (activeRecognition === recognition) activeRecognition = null;
+          handlers.onError?.(event);
+        };
+
+        recognition.onend = () => {
+          if (activeRecognition === recognition) activeRecognition = null;
+        };
+
+        recognition.start();
+        return true;
+      } catch (err) {
+        activeRecognition = null;
+        handlers.onError?.(err);
+        return false;
+      }
+    }
+
+    function formatItemNoun(label) {
+      const clean = label.toLowerCase().trim();
+      const article = VOWEL_START.test(clean) ? "an" : "a";
+      return `${article} ${clean}`;
+    }
+
+    function joinItemsNaturally(items) {
+      const uniqueItems = [];
+      const seen = new Set();
+
+      for (const item of items) {
+        if (!seen.has(item.label)) {
+          seen.add(item.label);
+          uniqueItems.push(item);
+        }
+      }
+
+      const nouns = uniqueItems.map(item => formatItemNoun(item.label));
+
+      if (nouns.length === 1) {
+        return `I see ${nouns[0]} ${uniqueItems[0].zone}.`;
+      }
+      if (nouns.length === 2) {
+        return `I see ${nouns[0]} and ${nouns[1]}.`;
+      }
+
+      const allButLast = nouns.slice(0, -1).join(", ");
+      const last = nouns[nouns.length - 1];
+      return `I see ${allButLast}, and ${last}.`;
+    }
+
+    function getCloserMessage(confirmedList) {
+      for (const item of confirmedList) {
+        const prevPriority = lastProximityByLabel.get(item.label) || 0;
+        lastProximityByLabel.set(item.label, item.prox.priority);
+
+        if (item.prox.priority > prevPriority && prevPriority > 0) {
+          const noun = item.label.toLowerCase();
+          if (item.prox.priority === 3) {
+            return `you're getting very close to the ${noun}`;
+          }
+          if (item.prox.priority === 2) {
+            return `you are getting close to the ${noun}`;
+          }
+        }
+      }
+      return null;
+    }
+
+    function describeAhead() {
+      if (!latestConfirmed.length) {
+        const clearMsg = `Looks clear ahead${userName ? `, ${userName}` : ""}.`;
+        setAlert(clearMsg);
+        speak(clearMsg, true);
+        return;
+      }
+
+      const summary = joinItemsNaturally(latestConfirmed.slice(0, 3));
+      setAlert(summary);
+      speak(summary, true);
+    }
+
+    function listenForCommand() {
+      setAlert("Listening... ask what's ahead, or say pause/resume.");
+      const started = startRecognition({
+        onResult: (transcript) => {
+          const said = transcript.toLowerCase().trim();
+          if (said.includes("pause") || said.includes("mute") || said.includes("quiet")) {
+            voiceEnabled = false;
+            syncMuteButton();
+            speak("Okay, pausing alerts.", true);
+          } else if (said.includes("resume") || said.includes("unmute") || said.includes("start talking")) {
+            voiceEnabled = true;
+            syncMuteButton();
+            speak("Alerts are back on.", true);
+          } else {
+            describeAhead();
+          }
+        },
+        onError: () => describeAhead()
+      });
+
+      if (!started) {
+        describeAhead();
+      }
+    }
+
+    function cleanSpokenName(raw) {
+      return raw
+        .replace(/^(my name is|i am|im|i'm|it's|its|call me)\s+/i, "")
+        .replace(/[^a-zA-Z\s'-]/g, "")
+        .trim();
+    }
+
+    function completeWelcome(name) {
+      const cleaned = cleanSpokenName(name);
+      if (!cleaned || greetingDone) return;
+      userName = cleaned;
+      greetingDone = true;
+      stopRecognition();
+      if (namePromptRow) namePromptRow.classList.add("hidden");
+
+      const welcomeMsg = `Hey ${userName}, good to have you with me. I've got your back on the walk.`;
+      setAlert(welcomeMsg);
+      speak(welcomeMsg, true);
+    }
+
+    function askForName() {
+      if (greetingDone) return;
+      const question = "Hey there, what should I call you?";
+      setAlert(`${question} (Say your name or type below)`);
+      if (namePromptRow) namePromptRow.classList.remove("hidden");
+
+      speak(question, true, () => {
+        if (greetingDone || !running) return;
+        startRecognition({
+          onResult: (transcript) => completeWelcome(transcript),
+          onError: () => {
+            if (!greetingDone) {
+              setAlert("Didn't catch that—type your name below or tap Start again.");
+            }
+          }
+        });
+      });
+    }
+
+    function getZone(bbox, width) {
+      const centerX = bbox[0] + bbox[2] / 2;
+      const ratio = centerX / width;
+      if (ratio < 0.35) return "on your left";
+      if (ratio > 0.65) return "on your right";
+      return "ahead";
+    }
+
+    function getProximity(bbox, width, height) {
+      const areaRatio = (bbox[2] * bbox[3]) / Math.max(1, width * height);
+      if (areaRatio > 0.25) return { label: "very close", priority: 3 };
+      if (areaRatio > 0.10) return { label: "close", priority: 2 };
+      return { label: "ahead", priority: 1 };
+    }
+
+    function syncCanvasSize() {
+      if (!canvas || !video) return;
+      const rect = canvas.getBoundingClientRect();
+      const targetW = Math.max(1, Math.round(rect.width || video.videoWidth || 640));
+      const targetH = Math.max(1, Math.round(rect.height || video.videoHeight || 480));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+    }
+
+    async function detectLoop() {
+      if (!running || !model || !video || !canvas || !ctx) return;
+
+      try {
+        const predictions = await model.detect(video);
+        if (!running || !model) return;
+
+        syncCanvasSize();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        const srcW = video.videoWidth || canvas.width;
+        const srcH = video.videoHeight || canvas.height;
+        const scale = Math.max(canvas.width / Math.max(1, srcW), canvas.height / Math.max(1, srcH));
+        const offsetX = (canvas.width - srcW * scale) / 2;
+        const offsetY = (canvas.height - srcH * scale) / 2;
+
+        const seenThisFrame = new Set();
+        const confirmed = [];
+
+        for (const pred of predictions) {
+          if (pred.score < CONFIDENCE_THRESHOLD) continue;
+
+          const label = pred.class;
+          seenThisFrame.add(label);
+          const count = (frameStreak.get(label) || 0) + 1;
+          frameStreak.set(label, count);
+
+          if (count < CONFIRM_FRAMES_REQUIRED) continue;
+
+          const [bx, by, bw, bh] = pred.bbox;
+          const x = bx * scale + offsetX;
+          const y = by * scale + offsetY;
+          const w = bw * scale;
+          const h = bh * scale;
+
+          const zone = getZone([x, y, w, h], canvas.width);
+          const prox = getProximity([x, y, w, h], canvas.width, canvas.height);
+
+          const boxColor =
+            prox.priority === 3 ? "#ef4444" :
+            prox.priority === 2 ? "#eab308" :
+            "#22c55e";
+
+          ctx.strokeStyle = boxColor;
+          ctx.lineWidth = 3;
+          ctx.strokeRect(x, y, w, h);
+
+          ctx.fillStyle = boxColor;
+          ctx.font = "bold 16px sans-serif";
+          const pct = Math.round(pred.score * 100);
+          ctx.fillText(`${label} ${pct}%`, x, Math.max(18, y - 6));
+
+          confirmed.push({
+            label,
+            zone,
+            prox,
+            score: pred.score
+          });
+        }
+
+        for
