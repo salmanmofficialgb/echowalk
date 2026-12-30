@@ -289,7 +289,6 @@ function getProximity(bbox, width, height) {
 
 startBtn.addEventListener("click", async () => {
   pickBestVoice();
-  speak("Starting EchoWalk.", true);
 
   if (running) return;
   startBtn.disabled = true;
@@ -297,4 +296,17 @@ startBtn.addEventListener("click", async () => {
   alertBox.textContent = "Loading AI model (mobilenet_v2)...";
 
   try {
-    const stream = await navigator.mediaDevices
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+
+    canvas.width = video.videoWidth || 640;
+    canvas.height = video.videoHeight || 480;
+
+    model = await cocoSsd.load({ base: "mobilenet_v2" });
+
+    running = true;
+    setStatus("Active",
