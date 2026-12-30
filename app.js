@@ -387,12 +387,164 @@
           const pct = Math.round(pred.score * 100);
           ctx.fillText(`${label} ${pct}%`, x, Math.max(18, y - 6));
 
-          confirmed.push({
-            label,
-            zone,
-            prox,
-            score: pred.score
-          });
+          confirmed.push({ label, zone, prox, score: pred.score });
         }
 
-        for
+        for (const [label, count] of frameStreak.entries()) {
+          if (!seenThisFrame.has(label)) {
+            const next = Math.max(0, count - 1);
+            frameStreak.set(label, next);
+            if (next === 0) lastProximityByLabel.delete(label);
+          }
+        }
+
+        if (confirmed.length > 0) {
+          confirmed.sort((a, b) => {
+            if (b.prox.priority !== a.prox.priority) return b.prox.priority - a.prox.priority;
+            const aCenter = a.zone === "ahead" ? 1 : 0;
+            const bCenter = b.zone === "ahead" ? 1 : 0;
+            if (bCenter !== aCenter) return bCenter - aCenter;
+            return b.score - a.score;
+          });
+
+          latestConfirmed = confirmed;
+          const top = confirmed[0];
+          const noun = top.label.toLowerCase();
+          const closerMsg = getCloserMessage(confirmed);
+          const sceneItems = confirmed.slice(0, 3);
+          const sceneMsg = joinItemsNaturally(sceneItems);
+          const sceneKey = sceneItems.map(i => i.label).sort().join("|");
+          const now = Date.now();
+
+          if (greetingDone) {
+            if (top.prox.priority === 3 && now - lastCloseAlertTime > CLOSE_COOLDOWN_MS) {
+              const veryCloseMsg = `you're getting very close to the ${noun}`;
+              setAlert(veryCloseMsg);
+              speak(veryCloseMsg, true);
+              lastProximityByLabel.set(top.label, 3);
+              lastCloseAlertTime = now;
+              lastAlertTime = now;
+              lastAlertKey = `very-close:${noun}`;
+            } else if (top.prox.priority === 2 && now - lastCloseAlertTime > CLOSE_COOLDOWN_MS) {
+              const closeMsg = `you are getting close to the ${noun}`;
+              setAlert(closeMsg);
+              speak(closeMsg, false);
+              lastProximityByLabel.set(top.label, 2);
+              lastCloseAlertTime = now;
+              lastAlertTime = now;
+              lastAlertKey = `close:${noun}`;
+            } else if (closerMsg && now - lastAlertTime > CLOSER_COOLDOWN_MS) {
+              setAlert(closerMsg);
+              speak(closerMsg, top.prox.priority === 3);
+              lastAlertTime = now;
+              lastAlertKey = `closer:${sceneKey}`;
+            } else if (
+              sceneKey !== lastAlertKey
+                ? now - lastAlertTime > GLOBAL_COOLDOWN_MS
+                : now - lastAlertTime > SAME_SCENE_COOLDOWN_MS
+            ) {
+              setAlert(sceneMsg);
+              speak(sceneMsg, false);
+              lastAlertTime = now;
+              lastAlertKey = sceneKey;
+            }
+          }
+        } else {
+          latestConfirmed = [];
+          if (greetingDone) {
+            setAlert(`Clear ahead${userName ? `, ${userName}` : ""}`);
+          }
+        }
+      } catch (err) {
+        console.error(err);
+        setStatus("Error", "error");
+        setAlert(`Detection error: ${err.message}`);
+        running = false;
+        if (startBtn) startBtn.disabled = false;
+        return;
+      }
+
+      rafId = requestAnimationFrame(detectLoop);
+    }
+
+    saveNameBtn?.addEventListener("click", () => {
+      if (nameInput) completeWelcome(nameInput.value);
+    });
+
+    nameInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        completeWelcome(nameInput.value);
+      }
+    });
+
+    testVoiceBtn?.addEventListener("click", () => {
+      const testMsg = "Hey, I'm ready whenever you start walking.";
+      speak(testMsg, true);
+      setAlert(testMsg);
+    });
+
+    muteBtn?.addEventListener("click", () => {
+      voiceEnabled = !voiceEnabled;
+      syncMuteButton();
+      if (!voiceEnabled && "speechSynthesis" in window) {
+        clearSpeakState();
+        window.speechSynthesis.cancel();
+      } else if (voiceEnabled) {
+        speak("Voice alerts are back on.", true);
+      }
+    });
+
+    askBtn?.addEventListener("click", () => {
+      listenForCommand();
+    });
+
+    startBtn?.addEventListener("click", async () => {
+      pickBestVoice();
+      if (running) return;
+      startBtn.disabled = true;
+      setStatus("Loading AI...", "loading");
+      setAlert("Loading AI model (mobilenet_v2)...");
+
+      try {
+        if (typeof cocoSsd === "undefined") {
+          throw new Error("cocoSsd did not load. Check tfjs and coco-ssd script tags.");
+        }
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error("Camera API unavailable. Use HTTPS or localhost.");
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false
+        });
+        video.srcObject = stream;
+        await video.play();
+        syncCanvasSize();
+
+        model = await cocoSsd.load({ base: "mobilenet_v2" });
+
+        running = true;
+        setStatus("Active", "active");
+        speak("Starting EchoWalk.", true);
+        detectLoop();
+        askForName();
+      } catch (err) {
+        console.error(err);
+        running = false;
+        if (rafId) cancelAnimationFrame(rafId);
+        setStatus("Error", "error");
+        setAlert(`Error: ${err.message}`);
+        startBtn.disabled = false;
+      }
+    });
+
+    syncMuteButton();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initApp, { once: true });
+  } else {
+    initApp();
+  }
+})();
