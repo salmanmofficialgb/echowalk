@@ -19,6 +19,7 @@ let isSpeaking = false;
 let speakSafetyTimer = null;
 let activeRecognition = null;
 let lastAlertTime = 0;
+let lastReallyCloseTime = 0;
 let lastAlertKey = "";
 let userName = "";
 let greetingDone = false;
@@ -28,13 +29,31 @@ let latestConfirmed = [];
 const CONFIDENCE_THRESHOLD = 0.65;
 const GLOBAL_COOLDOWN_MS = 2800;
 const SAME_SCENE_COOLDOWN_MS = 5000;
-const CLOSER_COOLDOWN_MS = 2200;
-const CONFIRM_FRAMES_REQUIRED = 5;
+const APPROACHING_COOLDOWN_MS = 2400;
+const REALLY_CLOSE_COOLDOWN_MS = 2200;
+const CONFIRM_FRAMES_REQUIRED = 4;
 const SPEAK_TIMEOUT_MS = 8000;
 const VOWEL_START = /^[aeiou]/i;
 
+// Approximate real-world heights (meters) for pinhole distance estimates.
+const KNOWN_HEIGHT_M = {
+  person: 1.7,
+  chair: 0.85,
+  couch: 0.9,
+  bed: 0.65,
+  "dining table": 0.75,
+  car: 1.5,
+  motorcycle: 1.1,
+  bus: 3.1,
+  truck: 3.2,
+  bicycle: 1.05,
+  backpack: 0.45,
+  "potted plant": 0.55,
+  door: 2.0
+};
+
 const frameStreak = new Map();
-const lastProximityByLabel = new Map();
+const trackingByLabel = new Map(); // { meters, fillRatio, priority, lastSeen }
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 function pickBestVoice() {
@@ -55,6 +74,14 @@ if ("speechSynthesis" in window) {
 function setStatus(text, cls) {
   statusBadge.textContent = text;
   statusBadge.className = `badge ${cls || ""}`;
+}
+
+function vibratePhone(pattern) {
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    try {
+      navigator.vibrate(pattern);
+    } catch (_) {}
+  }
 }
 
 function clearSpeakState() {
@@ -80,7 +107,6 @@ function speak(text, force = false, onEndCallback = null) {
     return;
   }
 
-  // Recover if the browser silently dropped onend/onerror.
   if (isSpeaking && !window.speechSynthesis.speaking) {
     clearSpeakState();
   }
@@ -109,7 +135,7 @@ function speak(text, force = false, onEndCallback = null) {
   const utter = new SpeechSynthesisUtterance(text);
   if (preferredVoice) utter.voice = preferredVoice;
   utter.lang = preferredVoice?.lang || "en-US";
-  utter.rate = 1.02;
+  utter.rate = 1.04;
   utter.pitch = 1.0;
   utter.volume = 1.0;
 
@@ -158,7 +184,6 @@ function startRecognition(handlers) {
     return true;
   } catch (err) {
     activeRecognition = null;
-    console.warn("SpeechRecognition unavailable:", err);
     handlers.onError?.(err);
     return false;
   }
@@ -168,6 +193,15 @@ function formatItemNoun(label) {
   const clean = label.toLowerCase().trim();
   const article = VOWEL_START.test(clean) ? "an" : "a";
   return `${article} ${clean}`;
+}
+
+function formatDistancePhrase(item) {
+  if (item.meters != null) {
+    const rounded = item.meters < 1 ? item.meters.toFixed(1) : (Math.round(item.meters * 2) / 2).toFixed(1);
+    const unit = Number(rounded) === 1 ? "meter" : "meters";
+    return `about ${rounded} ${unit} ${item.zone}`;
+  }
+  return item.zone;
 }
 
 function joinItemsNaturally(items) {
@@ -181,34 +215,21 @@ function joinItemsNaturally(items) {
     }
   }
 
-  const nouns = uniqueItems.map(item => formatItemNoun(item.label));
+  if (!uniqueItems.length) return "Looks clear ahead.";
 
-  if (nouns.length === 1) {
-    return `I see ${nouns[0]} ${uniqueItems[0].zone}.`;
+  const first = uniqueItems[0];
+  const firstText = `${formatItemNoun(first.label)} ${formatDistancePhrase(first)}`;
+
+  if (uniqueItems.length === 1) {
+    return `I see ${firstText}.`;
   }
-  if (nouns.length === 2) {
-    return `I see ${nouns[0]} ${uniqueItems[0].zone} and ${nouns[1]}.`;
+  if (uniqueItems.length === 2) {
+    return `I see ${firstText} and ${formatItemNoun(uniqueItems[1].label)}.`;
   }
 
-  const allButLast = nouns.slice(0, -1).join(", ");
-  const last = nouns[nouns.length - 1];
-  return `I see ${nouns[0]} ${uniqueItems[0].zone}, ${allButLast.slice(nouns[0].length + 2)}, and ${last}.`.replace(", ,", ",");
-}
-
-function getCloserMessage(confirmedList) {
-  for (const item of confirmedList) {
-    const prevPriority = lastProximityByLabel.get(item.label) || 0;
-    lastProximityByLabel.set(item.label, item.prox.priority);
-
-    if (item.prox.priority > prevPriority && prevPriority > 0) {
-      const noun = item.label.toLowerCase();
-      if (item.prox.priority === 3) {
-        return `Getting very close to the ${noun}, ${item.zone}.`;
-      }
-      return `Getting closer to the ${noun}.`;
-    }
-  }
-  return null;
+  const rest = uniqueItems.slice(1, -1).map(i => formatItemNoun(i.label)).join(", ");
+  const last = formatItemNoun(uniqueItems[uniqueItems.length - 1].label);
+  return `I see ${firstText}${rest ? `, ${rest}` : ""}, and ${last}.`;
 }
 
 function describeAhead() {
@@ -229,9 +250,7 @@ function listenForCommand() {
   const started = startRecognition({
     onResult: (transcript) => {
       const said = transcript.toLowerCase().trim();
-      if (said.includes("what") && said.includes("ahead")) {
-        describeAhead();
-      } else if (said.includes("pause") || said.includes("mute") || said.includes("quiet")) {
+      if (said.includes("pause") || said.includes("mute") || said.includes("quiet")) {
         voiceEnabled = false;
         syncMuteButton();
         speak("Okay, pausing alerts.", true);
@@ -290,10 +309,7 @@ function askForName() {
   });
 }
 
-saveNameBtn.addEventListener("click", () => {
-  completeWelcome(nameInput.value);
-});
-
+saveNameBtn.addEventListener("click", () => completeWelcome(nameInput.value));
 nameInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
     e.preventDefault();
@@ -303,6 +319,7 @@ nameInput.addEventListener("keydown", (e) => {
 
 testVoiceBtn.addEventListener("click", () => {
   const testMsg = "Hey, I'm ready whenever you start walking.";
+  vibratePhone([100]);
   speak(testMsg, true);
   alertBox.textContent = testMsg;
 });
@@ -318,9 +335,7 @@ muteBtn.addEventListener("click", () => {
   }
 });
 
-askBtn.addEventListener("click", () => {
-  listenForCommand();
-});
+askBtn.addEventListener("click", () => listenForCommand());
 
 function getCoverTransform(srcW, srcH, dstW, dstH) {
   const scale = Math.max(dstW / srcW, dstH / srcH);
@@ -339,11 +354,28 @@ function getZone(bbox, frameWidth) {
   return "ahead";
 }
 
-function getProximity(bbox, frameWidth, frameHeight) {
-  const areaRatio = (bbox[2] * bbox[3]) / (frameWidth * frameHeight);
-  if (areaRatio > 0.25) return { label: "very close", priority: 3 };
-  if (areaRatio > 0.10) return { label: "nearby", priority: 2 };
-  return { label: "ahead", priority: 1 };
+function estimateMetrics(bbox, frameWidth, frameHeight, label) {
+  const [, , w, h] = bbox;
+  const areaRatio = (w * h) / Math.max(1, frameWidth * frameHeight);
+  const spanRatio = Math.max(w / Math.max(1, frameWidth), h / Math.max(1, frameHeight));
+  const fillsScreen = areaRatio >= 0.55 || spanRatio >= 0.85;
+
+  const knownHeight = KNOWN_HEIGHT_M[label.toLowerCase()];
+  let meters = null;
+  if (knownHeight && h > 12) {
+    // Rough mobile focal-length proxy; calibrate per device for tighter accuracy.
+    const focalPx = frameHeight * 0.9;
+    meters = Math.max(0.3, Math.min(15, (knownHeight * focalPx) / h));
+  }
+
+  let priority = 1;
+  if (fillsScreen || (meters != null && meters <= 1.0) || areaRatio >= 0.3) {
+    priority = 3;
+  } else if ((meters != null && meters <= 2.5) || areaRatio >= 0.14) {
+    priority = 2;
+  }
+
+  return { areaRatio, fillsScreen, meters, priority };
 }
 
 function syncCanvasSize() {
@@ -381,7 +413,6 @@ startBtn.addEventListener("click", async () => {
     detectLoop();
     askForName();
   } catch (err) {
-    console.error(err);
     setStatus("Error", "error");
     alertBox.textContent = `Error: ${err.message}`;
     startBtn.disabled = false;
@@ -403,6 +434,7 @@ async function detectLoop() {
 
   const seenThisFrame = new Set();
   const confirmed = [];
+  const now = Date.now();
 
   for (const pred of predictions) {
     if (pred.score < CONFIDENCE_THRESHOLD) continue;
@@ -421,21 +453,48 @@ async function detectLoop() {
     const h = bh * scale;
 
     const zone = getZone([x, y, w, h], canvas.width);
-    const prox = getProximity([x, y, w, h], canvas.width, canvas.height);
+    const metrics = estimateMetrics([x, y, w, h], canvas.width, canvas.height, label);
 
-    ctx.strokeStyle = prox.priority === 3 ? "#ef4444" : "#22c55e";
+    const prev = trackingByLabel.get(label);
+    const smoothedMeters =
+      metrics.meters == null
+        ? null
+        : prev?.meters != null
+        ? prev.meters * 0.65 + metrics.meters * 0.35
+        : metrics.meters;
+    const smoothedFill =
+      prev?.fillRatio != null
+        ? prev.fillRatio * 0.65 + metrics.areaRatio * 0.35
+        : metrics.areaRatio;
+
+    const approaching =
+      (prev?.meters != null && smoothedMeters != null && prev.meters - smoothedMeters >= 0.45) ||
+      (prev?.fillRatio != null && smoothedFill - prev.fillRatio >= 0.12);
+
+    trackingByLabel.set(label, {
+      meters: smoothedMeters,
+      fillRatio: smoothedFill,
+      priority: metrics.priority,
+      lastSeen: now
+    });
+
+    const strokeColor = metrics.fillsScreen || metrics.priority === 3 ? "#ef4444" : "#22c55e";
+    ctx.strokeStyle = strokeColor;
     ctx.lineWidth = 3;
     ctx.strokeRect(x, y, w, h);
 
-    ctx.fillStyle = prox.priority === 3 ? "#ef4444" : "#22c55e";
+    ctx.fillStyle = strokeColor;
     ctx.font = "bold 16px sans-serif";
-    const pct = Math.round(pred.score * 100);
-    ctx.fillText(`${label} ${pct}%`, x, Math.max(18, y - 6));
+    const distLabel = smoothedMeters != null ? ` ~${smoothedMeters.toFixed(1)}m` : "";
+    ctx.fillText(`${label}${distLabel}`, x, Math.max(18, y - 6));
 
     confirmed.push({
       label,
       zone,
-      prox,
+      meters: smoothedMeters,
+      fillsScreen: metrics.fillsScreen,
+      approaching,
+      priority: metrics.priority,
       score: pred.score
     });
   }
@@ -444,32 +503,44 @@ async function detectLoop() {
     if (!seenThisFrame.has(label)) {
       const next = Math.max(0, count - 1);
       frameStreak.set(label, next);
-      if (next === 0) lastProximityByLabel.delete(label);
+      if (next === 0) trackingByLabel.delete(label);
     }
   }
 
   if (confirmed.length > 0) {
     confirmed.sort((a, b) => {
-      if (b.prox.priority !== a.prox.priority) return b.prox.priority - a.prox.priority;
-      const aCenter = a.zone === "ahead" ? 1 : 0;
-      const bCenter = b.zone === "ahead" ? 1 : 0;
-      if (bCenter !== aCenter) return bCenter - aCenter;
+      if (b.fillsScreen !== a.fillsScreen) return Number(b.fillsScreen) - Number(a.fillsScreen);
+      if (b.priority !== a.priority) return b.priority - a.priority;
       return b.score - a.score;
     });
 
     latestConfirmed = confirmed;
-    const closerMsg = getCloserMessage(confirmed);
+    const top = confirmed[0];
+    const approachingItem = confirmed.find(i => i.approaching);
     const sceneItems = confirmed.slice(0, 3);
     const sceneMsg = joinItemsNaturally(sceneItems);
     const sceneKey = sceneItems.map(i => i.label).sort().join("|");
-    const now = Date.now();
 
     if (greetingDone) {
-      if (closerMsg && now - lastAlertTime > CLOSER_COOLDOWN_MS) {
-        alertBox.textContent = closerMsg;
-        speak(closerMsg, confirmed[0].prox.priority === 3);
+      if (top.fillsScreen && now - lastReallyCloseTime > REALLY_CLOSE_COOLDOWN_MS) {
+        const msg = `Getting really close to the ${top.label.toLowerCase()} ${top.zone}.`;
+        alertBox.textContent = msg;
+        vibratePhone([220, 80, 220, 80, 360]);
+        speak(msg, true);
+        lastReallyCloseTime = now;
         lastAlertTime = now;
-        lastAlertKey = `closer:${sceneKey}`;
+        lastAlertKey = `close:${top.label}`;
+      } else if (approachingItem && now - lastAlertTime > APPROACHING_COOLDOWN_MS) {
+        const distPart =
+          approachingItem.meters != null
+            ? `, about ${approachingItem.meters.toFixed(1)} meters`
+            : "";
+        const msg = `You are getting closer to the ${approachingItem.label.toLowerCase()}${distPart}.`;
+        alertBox.textContent = msg;
+        vibratePhone([110]);
+        speak(msg, approachingItem.priority === 3);
+        lastAlertTime = now;
+        lastAlertKey = `approach:${approachingItem.label}`;
       } else if (
         sceneKey !== lastAlertKey
           ? now - lastAlertTime > GLOBAL_COOLDOWN_MS
