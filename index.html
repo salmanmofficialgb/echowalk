@@ -3,48 +3,40 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ECHOWALK — AI Assistive Navigation</title>
+  <title>EchoWalk</title>
   <link rel="stylesheet" href="style.css" />
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 </head>
 <body>
-  <header>
-    <h1>ECHOWALK</h1>
-    <span id="statusBadge" class="badge" role="status" aria-live="polite">Ready</span>
-  </header>
+  <main class="app">
+    <header class="topbar">
+      <h1>EchoWalk</h1>
+      <span id="statusBadge" class="badge">Idle</span>
+    </header>
 
-  <main>
-    <div class="camera-wrap">
-      <video id="video" playsinline autoplay muted></video>
-      <canvas id="overlay" aria-hidden="true"></canvas>
-    </div>
+    <section class="viewport">
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="overlay"></canvas>
+    </section>
 
-    <div id="alertBox" class="alert-box" role="status" aria-live="polite">
-      Tap Start Camera &amp; AI to begin.
-    </div>
+    <section id="alertBox" class="alert-box" role="status" aria-live="polite">
+      Tap Start to begin camera detection.
+    </section>
 
-    <div id="namePromptRow" class="name-row hidden">
-      <label for="nameInput" class="sr-only">Your name</label>
-      <input
-        id="nameInput"
-        type="text"
-        autocomplete="given-name"
-        placeholder="Or type your name if mic didn't catch it..."
-      />
-      <button id="saveNameBtn" type="button" class="btn secondary">Save Name</button>
-    </div>
+    <section id="namePromptRow" class="name-row hidden">
+      <input id="nameInput" type="text" placeholder="Type your name..." autocomplete="name" />
+      <button id="saveNameBtn" type="button">Save Name</button>
+    </section>
 
-    <div class="controls">
-      <button id="startBtn" type="button" class="btn primary">Start Camera &amp; AI</button>
-      <div class="row">
-        <button id="testVoiceBtn" type="button" class="btn secondary">Test Voice</button>
-        <button id="muteBtn" type="button" class="btn secondary" aria-pressed="false">Voice: ON</button>
-      </div>
-      <button id="askBtn" type="button" class="btn ask">Ask: "What's Ahead?"</button>
-    </div>
+    <section class="controls">
+      <button id="startBtn" type="button" class="primary">Start</button>
+      <button id="testVoiceBtn" type="button">Test Voice</button>
+      <button id="muteBtn" type="button" aria-pressed="false">Voice: ON</button>
+      <button id="askBtn" type="button">What's Ahead?</button>
+    </section>
   </main>
 
-  <script src="app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+  <script src="app.js" defer></script>
 </body>
 </html>
