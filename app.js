@@ -13,8 +13,11 @@ const saveNameBtn = document.getElementById("saveNameBtn");
 
 let model = null;
 let running = false;
+let rafId = null;
 let voiceEnabled = true;
 let isSpeaking = false;
+let speakSafetyTimer = null;
+let activeRecognition = null;
 let lastAlertTime = 0;
 let lastAlertKey = "";
 let userName = "";
@@ -27,6 +30,7 @@ const GLOBAL_COOLDOWN_MS = 2800;
 const SAME_SCENE_COOLDOWN_MS = 5000;
 const CLOSER_COOLDOWN_MS = 2200;
 const CONFIRM_FRAMES_REQUIRED = 5;
+const SPEAK_TIMEOUT_MS = 8000;
 const VOWEL_START = /^[aeiou]/i;
 
 const frameStreak = new Map();
@@ -53,6 +57,19 @@ function setStatus(text, cls) {
   statusBadge.className = `badge ${cls || ""}`;
 }
 
+function clearSpeakState() {
+  isSpeaking = false;
+  if (speakSafetyTimer) {
+    clearTimeout(speakSafetyTimer);
+    speakSafetyTimer = null;
+  }
+}
+
+function syncMuteButton() {
+  muteBtn.textContent = voiceEnabled ? "Voice: ON" : "Voice: OFF";
+  muteBtn.setAttribute("aria-pressed", String(!voiceEnabled));
+}
+
 function speak(text, force = false, onEndCallback = null) {
   if (!voiceEnabled && !force) {
     if (onEndCallback) onEndCallback();
@@ -63,6 +80,11 @@ function speak(text, force = false, onEndCallback = null) {
     return;
   }
 
+  // Recover if the browser silently dropped onend/onerror.
+  if (isSpeaking && !window.speechSynthesis.speaking) {
+    clearSpeakState();
+  }
+
   if (!force && (isSpeaking || window.speechSynthesis.speaking)) {
     if (onEndCallback) onEndCallback();
     return;
@@ -70,9 +92,20 @@ function speak(text, force = false, onEndCallback = null) {
 
   if (force) {
     window.speechSynthesis.cancel();
+    clearSpeakState();
   }
 
   isSpeaking = true;
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearSpeakState();
+    if (onEndCallback) onEndCallback();
+  };
+
+  speakSafetyTimer = setTimeout(finish, SPEAK_TIMEOUT_MS);
+
   const utter = new SpeechSynthesisUtterance(text);
   if (preferredVoice) utter.voice = preferredVoice;
   utter.lang = preferredVoice?.lang || "en-US";
@@ -80,16 +113,55 @@ function speak(text, force = false, onEndCallback = null) {
   utter.pitch = 1.0;
   utter.volume = 1.0;
 
-  utter.onend = () => {
-    isSpeaking = false;
-    if (onEndCallback) onEndCallback();
-  };
-  utter.onerror = () => {
-    isSpeaking = false;
-    if (onEndCallback) onEndCallback();
-  };
+  utter.onend = finish;
+  utter.onerror = finish;
 
   window.speechSynthesis.speak(utter);
+}
+
+function stopRecognition() {
+  if (!activeRecognition) return;
+  const current = activeRecognition;
+  activeRecognition = null;
+  try {
+    current.abort();
+  } catch (_) {}
+}
+
+function startRecognition(handlers) {
+  if (!SpeechRec) return false;
+  stopRecognition();
+
+  try {
+    const recognition = new SpeechRec();
+    recognition.lang = "en-US";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    activeRecognition = recognition;
+
+    recognition.onresult = (event) => {
+      if (activeRecognition === recognition) activeRecognition = null;
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      handlers.onResult?.(transcript);
+    };
+
+    recognition.onerror = (event) => {
+      if (activeRecognition === recognition) activeRecognition = null;
+      handlers.onError?.(event);
+    };
+
+    recognition.onend = () => {
+      if (activeRecognition === recognition) activeRecognition = null;
+    };
+
+    recognition.start();
+    return true;
+  } catch (err) {
+    activeRecognition = null;
+    console.warn("SpeechRecognition unavailable:", err);
+    handlers.onError?.(err);
+    return false;
+  }
 }
 
 function formatItemNoun(label) {
@@ -115,12 +187,12 @@ function joinItemsNaturally(items) {
     return `I see ${nouns[0]} ${uniqueItems[0].zone}.`;
   }
   if (nouns.length === 2) {
-    return `I see ${nouns[0]} and ${nouns[1]}.`;
+    return `I see ${nouns[0]} ${uniqueItems[0].zone} and ${nouns[1]}.`;
   }
 
   const allButLast = nouns.slice(0, -1).join(", ");
   const last = nouns[nouns.length - 1];
-  return `I see ${allButLast}, and ${last}.`;
+  return `I see ${nouns[0]} ${uniqueItems[0].zone}, ${allButLast.slice(nouns[0].length + 2)}, and ${last}.`.replace(", ,", ",");
 }
 
 function getCloserMessage(confirmedList) {
@@ -153,42 +225,28 @@ function describeAhead() {
 }
 
 function listenForCommand() {
-  if (!SpeechRec) {
-    describeAhead();
-    return;
-  }
-
-  try {
-    const recognition = new SpeechRec();
-    recognition.lang = "en-US";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-
-    alertBox.textContent = "Listening... ask what's ahead, or say pause/resume.";
-
-    recognition.onresult = (event) => {
-      const said = (event.results[0][0].transcript || "").toLowerCase().trim();
+  alertBox.textContent = "Listening... ask what's ahead, or say pause/resume.";
+  const started = startRecognition({
+    onResult: (transcript) => {
+      const said = transcript.toLowerCase().trim();
       if (said.includes("what") && said.includes("ahead")) {
         describeAhead();
       } else if (said.includes("pause") || said.includes("mute") || said.includes("quiet")) {
         voiceEnabled = false;
-        muteBtn.textContent = "Voice: OFF";
+        syncMuteButton();
         speak("Okay, pausing alerts.", true);
       } else if (said.includes("resume") || said.includes("unmute") || said.includes("start talking")) {
         voiceEnabled = true;
-        muteBtn.textContent = "Voice: ON";
+        syncMuteButton();
         speak("Alerts are back on.", true);
       } else {
         describeAhead();
       }
-    };
+    },
+    onError: () => describeAhead()
+  });
 
-    recognition.onerror = () => {
-      describeAhead();
-    };
-
-    recognition.start();
-  } catch (_) {
+  if (!started) {
     describeAhead();
   }
 }
@@ -205,6 +263,7 @@ function completeWelcome(name) {
   if (!cleaned || greetingDone) return;
   userName = cleaned;
   greetingDone = true;
+  stopRecognition();
   namePromptRow.classList.add("hidden");
 
   const welcomeMsg = `Hey ${userName}, good to have you with me. I've got your back on the walk.`;
@@ -219,32 +278,27 @@ function askForName() {
   namePromptRow.classList.remove("hidden");
 
   speak(question, true, () => {
-    if (!SpeechRec) return;
-
-    try {
-      const recognition = new SpeechRec();
-      recognition.lang = "en-US";
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript || "";
-        completeWelcome(transcript);
-      };
-
-      recognition.onerror = () => {
-        alertBox.textContent = "Didn't catch that—type your name below or tap Start again.";
-      };
-
-      recognition.start();
-    } catch (e) {
-      console.warn("SpeechRecognition unavailable:", e);
-    }
+    if (greetingDone || !running) return;
+    startRecognition({
+      onResult: (transcript) => completeWelcome(transcript),
+      onError: () => {
+        if (!greetingDone) {
+          alertBox.textContent = "Didn't catch that—type your name below or tap Start again.";
+        }
+      }
+    });
   });
 }
 
 saveNameBtn.addEventListener("click", () => {
   completeWelcome(nameInput.value);
+});
+
+nameInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    completeWelcome(nameInput.value);
+  }
 });
 
 testVoiceBtn.addEventListener("click", () => {
@@ -255,9 +309,9 @@ testVoiceBtn.addEventListener("click", () => {
 
 muteBtn.addEventListener("click", () => {
   voiceEnabled = !voiceEnabled;
-  muteBtn.textContent = voiceEnabled ? "Voice: ON" : "Voice: OFF";
+  syncMuteButton();
   if (!voiceEnabled && "speechSynthesis" in window) {
-    isSpeaking = false;
+    clearSpeakState();
     window.speechSynthesis.cancel();
   } else if (voiceEnabled) {
     speak("Voice alerts are back on.", true);
@@ -268,19 +322,38 @@ askBtn.addEventListener("click", () => {
   listenForCommand();
 });
 
-function getZone(bbox, width) {
+function getCoverTransform(srcW, srcH, dstW, dstH) {
+  const scale = Math.max(dstW / srcW, dstH / srcH);
+  const drawW = srcW * scale;
+  const drawH = srcH * scale;
+  const offsetX = (dstW - drawW) / 2;
+  const offsetY = (dstH - drawH) / 2;
+  return { scale, offsetX, offsetY };
+}
+
+function getZone(bbox, frameWidth) {
   const centerX = bbox[0] + bbox[2] / 2;
-  const ratio = centerX / width;
+  const ratio = centerX / frameWidth;
   if (ratio < 0.35) return "on your left";
   if (ratio > 0.65) return "on your right";
   return "ahead";
 }
 
-function getProximity(bbox, width, height) {
-  const areaRatio = (bbox[2] * bbox[3]) / (width * height);
+function getProximity(bbox, frameWidth, frameHeight) {
+  const areaRatio = (bbox[2] * bbox[3]) / (frameWidth * frameHeight);
   if (areaRatio > 0.25) return { label: "very close", priority: 3 };
   if (areaRatio > 0.10) return { label: "nearby", priority: 2 };
   return { label: "ahead", priority: 1 };
+}
+
+function syncCanvasSize() {
+  const rect = canvas.getBoundingClientRect();
+  const targetW = Math.max(1, Math.round(rect.width || video.videoWidth || 640));
+  const targetH = Math.max(1, Math.round(rect.height || video.videoHeight || 480));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
 }
 
 startBtn.addEventListener("click", async () => {
@@ -299,9 +372,7 @@ startBtn.addEventListener("click", async () => {
     });
     video.srcObject = stream;
     await video.play();
-
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
+    syncCanvasSize();
 
     model = await cocoSsd.load({ base: "mobilenet_v2" });
 
@@ -321,7 +392,14 @@ async function detectLoop() {
   if (!running || !model) return;
 
   const predictions = await model.detect(video);
+  if (!running || !model) return;
+
+  syncCanvasSize();
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const srcW = video.videoWidth || canvas.width;
+  const srcH = video.videoHeight || canvas.height;
+  const { scale, offsetX, offsetY } = getCoverTransform(srcW, srcH, canvas.width, canvas.height);
 
   const seenThisFrame = new Set();
   const confirmed = [];
@@ -336,9 +414,14 @@ async function detectLoop() {
 
     if (count < CONFIRM_FRAMES_REQUIRED) continue;
 
-    const [x, y, w, h] = pred.bbox;
-    const zone = getZone(pred.bbox, canvas.width);
-    const prox = getProximity(pred.bbox, canvas.width, canvas.height);
+    const [bx, by, bw, bh] = pred.bbox;
+    const x = bx * scale + offsetX;
+    const y = by * scale + offsetY;
+    const w = bw * scale;
+    const h = bh * scale;
+
+    const zone = getZone([x, y, w, h], canvas.width);
+    const prox = getProximity([x, y, w, h], canvas.width, canvas.height);
 
     ctx.strokeStyle = prox.priority === 3 ? "#ef4444" : "#22c55e";
     ctx.lineWidth = 3;
@@ -357,15 +440,11 @@ async function detectLoop() {
     });
   }
 
-  for (const [label] of frameStreak.entries()) {
+  for (const [label, count] of frameStreak.entries()) {
     if (!seenThisFrame.has(label)) {
-      frameStreak.set(label, 0);
-    }
-  }
-
-  for (const [label] of lastProximityByLabel.entries()) {
-    if (!seenThisFrame.has(label)) {
-      lastProximityByLabel.delete(label);
+      const next = Math.max(0, count - 1);
+      frameStreak.set(label, next);
+      if (next === 0) lastProximityByLabel.delete(label);
     }
   }
 
@@ -409,5 +488,7 @@ async function detectLoop() {
     }
   }
 
-  requestAnimationFrame(detectLoop);
+  rafId = requestAnimationFrame(detectLoop);
 }
+
+syncMuteButton();
