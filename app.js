@@ -39,6 +39,7 @@
 
     const frameStreak = new Map();
     const lastProximityByLabel = new Map();
+    const lastSpokenTierByLabel = new Map();
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     function setStatus(text, cls) {
@@ -394,7 +395,10 @@
           if (!seenThisFrame.has(label)) {
             const next = Math.max(0, count - 1);
             frameStreak.set(label, next);
-            if (next === 0) lastProximityByLabel.delete(label);
+            if (next === 0) {
+              lastProximityByLabel.delete(label);
+              lastSpokenTierByLabel.delete(label);
+            }
           }
         }
 
@@ -417,31 +421,31 @@
           const now = Date.now();
 
           if (greetingDone) {
-            if (top.prox.priority === 3 && now - lastCloseAlertTime > CLOSE_COOLDOWN_MS) {
+            const spokenTier = lastSpokenTierByLabel.get(top.label) || 0;
+
+            if (top.prox.priority === 3 && spokenTier < 3) {
               const veryCloseMsg = `you're getting very close to the ${noun}`;
               setAlert(veryCloseMsg);
               speak(veryCloseMsg, true);
+              lastSpokenTierByLabel.set(top.label, 3);
               lastProximityByLabel.set(top.label, 3);
               lastCloseAlertTime = now;
               lastAlertTime = now;
               lastAlertKey = `very-close:${noun}`;
-            } else if (top.prox.priority === 2 && now - lastCloseAlertTime > CLOSE_COOLDOWN_MS) {
+            } else if (top.prox.priority === 2 && spokenTier < 2) {
               const closeMsg = `you are getting close to the ${noun}`;
               setAlert(closeMsg);
-              speak(closeMsg, false);
+              speak(closeMsg, true);
+              lastSpokenTierByLabel.set(top.label, 2);
               lastProximityByLabel.set(top.label, 2);
               lastCloseAlertTime = now;
               lastAlertTime = now;
               lastAlertKey = `close:${noun}`;
-            } else if (closerMsg && now - lastAlertTime > CLOSER_COOLDOWN_MS) {
-              setAlert(closerMsg);
-              speak(closerMsg, top.prox.priority === 3);
-              lastAlertTime = now;
-              lastAlertKey = `closer:${sceneKey}`;
             } else if (
-              sceneKey !== lastAlertKey
+              top.prox.priority === 1 &&
+              (sceneKey !== lastAlertKey
                 ? now - lastAlertTime > GLOBAL_COOLDOWN_MS
-                : now - lastAlertTime > SAME_SCENE_COOLDOWN_MS
+                : now - lastAlertTime > SAME_SCENE_COOLDOWN_MS)
             ) {
               setAlert(sceneMsg);
               speak(sceneMsg, false);
