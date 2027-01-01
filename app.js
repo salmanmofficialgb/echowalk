@@ -123,7 +123,6 @@
       const enqueue = () => {
         isSpeaking = true;
         let finished = false;
-        let started = false;
 
         const finish = () => {
           if (finished) return;
@@ -136,47 +135,30 @@
         speakSafetyTimer = setTimeout(finish, estimatedMs);
 
         const utter = new SpeechSynthesisUtterance(text);
-        if (preferredVoice) utter.voice = preferredVoice;
         utter.lang = preferredVoice?.lang || "en-US";
         utter.rate = 1.0;
         utter.pitch = 1.0;
         utter.volume = 1.0;
 
-        utter.onstart = () => {
-          started = true;
-        };
         utter.onend = finish;
-        utter.onerror = finish;
+        utter.onerror = (e) => {
+          console.warn("TTS error:", e?.error || e);
+          finish();
+        };
 
         try {
           window.speechSynthesis.speak(utter);
           window.speechSynthesis.resume();
-        } catch (_) {
+        } catch (err) {
+          console.warn("TTS throw:", err);
           finish();
-          return;
         }
-
-        // Fallback if a browser drops the utterance before onstart fires
-        setTimeout(() => {
-          if (!started && !finished && !window.speechSynthesis.speaking) {
-            const retry = new SpeechSynthesisUtterance(text);
-            if (preferredVoice) retry.voice = preferredVoice;
-            retry.lang = preferredVoice?.lang || "en-US";
-            retry.onend = finish;
-            retry.onerror = finish;
-            try {
-              window.speechSynthesis.speak(retry);
-            } catch (_) {
-              finish();
-            }
-          }
-        }, 350);
       };
 
       if (force && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
         clearSpeakState();
         window.speechSynthesis.cancel();
-        setTimeout(enqueue, 80);
+        setTimeout(enqueue, 100);
       } else {
         clearSpeakState();
         enqueue();
@@ -355,7 +337,7 @@
       setAlert(`${question} (Say your name or type below)`);
       if (namePromptRow) namePromptRow.classList.remove("hidden");
 
-      speak(question, true, () => {
+      speak(question, false, () => {
         if (greetingDone || !running) return;
         listenForName();
       });
@@ -561,6 +543,9 @@
       setStatus("Loading AI...", "loading");
       setAlert("Loading AI model (mobilenet_v2)...");
 
+      // Unlock speechSynthesis immediately inside the tap gesture
+      speak("Starting EchoWalk.", true);
+
       try {
         if (typeof cocoSsd === "undefined") {
           throw new Error("cocoSsd did not load. Check tfjs and coco-ssd script tags.");
@@ -579,29 +564,4 @@
 
         model = await cocoSsd.load({ base: "mobilenet_v2" });
 
-        running = true;
-        welcomeSpoken = false;
-        greetingDone = false;
-        askingName = false;
-        rafId = null;
-        setStatus("Active", "active");
-        askForName();
-      } catch (err) {
-        console.error(err);
-        running = false;
-        if (rafId) cancelAnimationFrame(rafId);
-        setStatus("Error", "error");
-        setAlert(`Error: ${err.message}`);
-        startBtn.disabled = false;
-      }
-    });
-
-    syncMuteButton();
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initApp, { once: true });
-  } else {
-    initApp();
-  }
-})();
+        running = true
