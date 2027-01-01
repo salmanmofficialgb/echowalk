@@ -92,6 +92,13 @@
       pickBestVoice();
     }
 
+    function primeSpeech() {
+      if (!("speechSynthesis" in window)) return;
+      try {
+        window.speechSynthesis.resume();
+      } catch (_) {}
+    }
+
     function speak(text, force = false, onEndCallback = null) {
       if (!voiceEnabled && !force) {
         if (onEndCallback) onEndCallback();
@@ -102,6 +109,8 @@
         return;
       }
 
+      primeSpeech();
+
       if (isSpeaking && !window.speechSynthesis.speaking) {
         clearSpeakState();
       }
@@ -111,34 +120,67 @@
         return;
       }
 
-      if (force) {
-        window.speechSynthesis.cancel();
-        clearSpeakState();
-      }
+      const enqueue = () => {
+        isSpeaking = true;
+        let finished = false;
+        let started = false;
 
-      isSpeaking = true;
-      let finished = false;
-      const finish = () => {
-        if (finished) return;
-        finished = true;
-        clearSpeakState();
-        if (onEndCallback) onEndCallback();
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          clearSpeakState();
+          if (onEndCallback) onEndCallback();
+        };
+
+        const estimatedMs = Math.max(SPEAK_TIMEOUT_MS, text.length * 100 + 2500);
+        speakSafetyTimer = setTimeout(finish, estimatedMs);
+
+        const utter = new SpeechSynthesisUtterance(text);
+        if (preferredVoice) utter.voice = preferredVoice;
+        utter.lang = preferredVoice?.lang || "en-US";
+        utter.rate = 1.0;
+        utter.pitch = 1.0;
+        utter.volume = 1.0;
+
+        utter.onstart = () => {
+          started = true;
+        };
+        utter.onend = finish;
+        utter.onerror = finish;
+
+        try {
+          window.speechSynthesis.speak(utter);
+          window.speechSynthesis.resume();
+        } catch (_) {
+          finish();
+          return;
+        }
+
+        // Fallback if a browser drops the utterance before onstart fires
+        setTimeout(() => {
+          if (!started && !finished && !window.speechSynthesis.speaking) {
+            const retry = new SpeechSynthesisUtterance(text);
+            if (preferredVoice) retry.voice = preferredVoice;
+            retry.lang = preferredVoice?.lang || "en-US";
+            retry.onend = finish;
+            retry.onerror = finish;
+            try {
+              window.speechSynthesis.speak(retry);
+            } catch (_) {
+              finish();
+            }
+          }
+        }, 350);
       };
 
-      const estimatedMs = Math.max(SPEAK_TIMEOUT_MS, text.length * 95 + 2500);
-      speakSafetyTimer = setTimeout(finish, estimatedMs);
-
-      const utter = new SpeechSynthesisUtterance(text);
-      if (preferredVoice) utter.voice = preferredVoice;
-      utter.lang = preferredVoice?.lang || "en-US";
-      utter.rate = 1.0;
-      utter.pitch = 1.0;
-      utter.volume = 1.0;
-
-      utter.onend = finish;
-      utter.onerror = finish;
-
-      window.speechSynthesis.speak(utter);
+      if (force && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+        clearSpeakState();
+        window.speechSynthesis.cancel();
+        setTimeout(enqueue, 80);
+      } else {
+        clearSpeakState();
+        enqueue();
+      }
     }
 
     function stopRecognition() {
@@ -513,6 +555,7 @@
 
     startBtn?.addEventListener("click", async () => {
       pickBestVoice();
+      primeSpeech();
       if (running) return;
       startBtn.disabled = true;
       setStatus("Loading AI...", "loading");
