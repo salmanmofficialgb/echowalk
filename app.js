@@ -25,16 +25,16 @@
     let lastAlertKey = "";
     let userName = "";
     let greetingDone = false;
+    let welcomeSpoken = false;
+    let askingName = false;
     let preferredVoice = null;
     let latestConfirmed = [];
 
     const CONFIDENCE_THRESHOLD = 0.65;
     const GLOBAL_COOLDOWN_MS = 2800;
     const SAME_SCENE_COOLDOWN_MS = 5000;
-    const CLOSER_COOLDOWN_MS = 2200;
-    const CLOSE_COOLDOWN_MS = 2200;
     const CONFIRM_FRAMES_REQUIRED = 5;
-    const SPEAK_TIMEOUT_MS = 8000;
+    const SPEAK_TIMEOUT_MS = 9000;
     const VOWEL_START = /^[aeiou]/i;
 
     const frameStreak = new Map();
@@ -125,12 +125,13 @@
         if (onEndCallback) onEndCallback();
       };
 
-      speakSafetyTimer = setTimeout(finish, SPEAK_TIMEOUT_MS);
+      const estimatedMs = Math.max(SPEAK_TIMEOUT_MS, text.length * 95 + 2500);
+      speakSafetyTimer = setTimeout(finish, estimatedMs);
 
       const utter = new SpeechSynthesisUtterance(text);
       if (preferredVoice) utter.voice = preferredVoice;
       utter.lang = preferredVoice?.lang || "en-US";
-      utter.rate = 1.02;
+      utter.rate = 1.0;
       utter.pitch = 1.0;
       utter.volume = 1.0;
 
@@ -215,24 +216,6 @@
       return `I see ${allButLast}, and ${last}.`;
     }
 
-    function getCloserMessage(confirmedList) {
-      for (const item of confirmedList) {
-        const prevPriority = lastProximityByLabel.get(item.label) || 0;
-        lastProximityByLabel.set(item.label, item.prox.priority);
-
-        if (item.prox.priority > prevPriority && prevPriority > 0) {
-          const noun = item.label.toLowerCase();
-          if (item.prox.priority === 3) {
-            return `you're getting very close to the ${noun}`;
-          }
-          if (item.prox.priority === 2) {
-            return `you are getting close to the ${noun}`;
-          }
-        }
-      }
-      return null;
-    }
-
     function describeAhead() {
       if (!latestConfirmed.length) {
         const clearMsg = `Looks clear ahead${userName ? `, ${userName}` : ""}.`;
@@ -247,6 +230,7 @@
     }
 
     function listenForCommand() {
+      if (!welcomeSpoken) return;
       setAlert("Listening... ask what's ahead, or say pause/resume.");
       const started = startRecognition({
         onResult: (transcript) => {
@@ -273,8 +257,10 @@
 
     function cleanSpokenName(raw) {
       return raw
-        .replace(/^(my name is|i am|im|i'm|it's|its|call me)\s+/i, "")
-        .replace(/[^a-zA-Z\s'-]/g, "")
+        .replace(/["'“”‘’.,!?…]+/g, " ")
+        .replace(/^(my name is|i am|im|i'm|it's|its|call me|it is|this is)\s+/i, "")
+        .replace(/[^a-zA-Z\s-]/g, "")
+        .replace(/\s+/g, " ")
         .trim();
     }
 
@@ -283,30 +269,53 @@
       if (!cleaned || greetingDone) return;
       userName = cleaned;
       greetingDone = true;
+      askingName = false;
       stopRecognition();
       if (namePromptRow) namePromptRow.classList.add("hidden");
 
       const welcomeMsg = `Hey ${userName}, good to have you with me. I've got your back on the walk.`;
       setAlert(welcomeMsg);
-      speak(welcomeMsg, true);
+      speak(welcomeMsg, true, () => {
+        welcomeSpoken = true;
+        if (running && !rafId) {
+          detectLoop();
+        }
+      });
+    }
+
+    function listenForName() {
+      if (greetingDone || !running) return;
+      const started = startRecognition({
+        onResult: (transcript) => {
+          const cleaned = cleanSpokenName(transcript);
+          if (cleaned) {
+            completeWelcome(cleaned);
+          } else if (!greetingDone) {
+            setAlert("Didn't catch your name—say it again or type it below.");
+          }
+        },
+        onError: () => {
+          if (!greetingDone) {
+            setAlert("Mic didn't catch that—say your name or type it below.");
+          }
+        }
+      });
+
+      if (!started && !greetingDone) {
+        setAlert("Voice input isn't supported here—please type your name below.");
+      }
     }
 
     function askForName() {
-      if (greetingDone) return;
-      const question = "Hey there, what should I call you?";
+      if (greetingDone || askingName) return;
+      askingName = true;
+      const question = "What's your name?";
       setAlert(`${question} (Say your name or type below)`);
       if (namePromptRow) namePromptRow.classList.remove("hidden");
 
       speak(question, true, () => {
         if (greetingDone || !running) return;
-        startRecognition({
-          onResult: (transcript) => completeWelcome(transcript),
-          onError: () => {
-            if (!greetingDone) {
-              setAlert("Didn't catch that—type your name below or tap Start again.");
-            }
-          }
-        });
+        listenForName();
       });
     }
 
@@ -414,13 +423,12 @@
           latestConfirmed = confirmed;
           const top = confirmed[0];
           const noun = top.label.toLowerCase();
-          const closerMsg = getCloserMessage(confirmed);
           const sceneItems = confirmed.slice(0, 3);
           const sceneMsg = joinItemsNaturally(sceneItems);
           const sceneKey = sceneItems.map(i => i.label).sort().join("|");
           const now = Date.now();
 
-          if (greetingDone) {
+          if (welcomeSpoken) {
             const spokenTier = lastSpokenTierByLabel.get(top.label) || 0;
 
             if (top.prox.priority === 3 && spokenTier < 3) {
@@ -455,7 +463,7 @@
           }
         } else {
           latestConfirmed = [];
-          if (greetingDone) {
+          if (welcomeSpoken) {
             setAlert(`Clear ahead${userName ? `, ${userName}` : ""}`);
           }
         }
@@ -529,9 +537,11 @@
         model = await cocoSsd.load({ base: "mobilenet_v2" });
 
         running = true;
+        welcomeSpoken = false;
+        greetingDone = false;
+        askingName = false;
+        rafId = null;
         setStatus("Active", "active");
-        speak("Starting EchoWalk.", true);
-        detectLoop();
         askForName();
       } catch (err) {
         console.error(err);
